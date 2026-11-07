@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>PicoNav</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  :root {
+    --bg:       #0f1117;
+    --surface:  #1a1d27;
+    --border:   #2a2d3a;
+    --text:     #e2e8f0;
+    --muted:    #64748b;
+    --blue:     #3b82f6;
+    --green:    #22c55e;
+    --amber:    #f59e0b;
+    --red:      #ef4444;
+    --radius:   10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif;
+         height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* ── Top bar ── */
+  #topbar { display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+            background: var(--surface); border-bottom: 1px solid var(--border);
+            flex-shrink: 0; }
+  #topbar h1 { font-size: 1rem; font-weight: 700; letter-spacing: .05em; color: var(--blue); flex: 1; }
+  #ble-status { font-size: .75rem; padding: 3px 8px; border-radius: 20px;
+                background: var(--border); color: var(--muted); white-space: nowrap; }
+  #ble-status.connected { background: #14532d; color: var(--green); }
+  #btn-connect { font-size: .8rem; padding: 5px 12px; border-radius: 6px;
+                 border: none; cursor: pointer; background: var(--blue); color: #fff;
+                 font-weight: 600; white-space: nowrap; }
+  #btn-connect:disabled { opacity: .4; cursor: not-allowed; }
+  #btn-connect.disconnect { background: #991b1b; }
+
+  /* ── Map ── */
+  #map { flex: 1; min-height: 0; }
+
+  /* ── Stats bar ── */
+  #statsbar { display: flex; justify-content: space-around; padding: 8px 4px;
+              background: var(--surface); border-top: 1px solid var(--border);
+              flex-shrink: 0; }
+  .stat { text-align: center; }
+  .stat-val { font-size: 1.1rem; font-weight: 700; }
+  .stat-lbl { font-size: .65rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .stat-val.blue  { color: var(--blue); }
+  .stat-val.green { color: var(--green); }
+  .stat-val.amber { color: var(--amber); }
+
+  /* ── Drawer ── */
+  #drawer-btn { position: fixed; bottom: 70px; right: 12px; z-index: 1000;
+                width: 44px; height: 44px; border-radius: 50%;
+                background: var(--surface); border: 1px solid var(--border);
+                font-size: 1.2rem; cursor: pointer; color: var(--text);
+                display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px #0005; }
+  #drawer { position: fixed; bottom: 70px; right: 0; width: min(320px, 100vw);
+            max-height: 70dvh; overflow-y: auto; background: var(--surface);
+            border: 1px solid var(--border); border-radius: var(--radius) 0 0 var(--radius);
+            padding: 16px; z-index: 999; transform: translateX(110%);
+            transition: transform .25s ease; box-shadow: -4px 0 20px #0008; }
+  #drawer.open { transform: translateX(0); }
+  #drawer h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .08em;
+               color: var(--muted); margin-bottom: 12px; }
+
+  /* Calibration */
+  .cal-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .cal-row label { font-size: .8rem; color: var(--muted); flex: 1; }
+  input[type=number] { width: 70px; padding: 4px 6px; border-radius: 6px;
+                       border: 1px solid var(--border); background: var(--bg);
+                       color: var(--text); font-size: .85rem; text-align: right; }
+  .btn { padding: 8px 14px; border-radius: 6px; border: none; cursor: pointer;
+         font-size: .82rem; font-weight: 600; }
+  .btn-primary { background: var(--blue); color: #fff; }
+  .btn-success { background: #15803d; color: #fff; }
+  .btn-danger  { background: #991b1b; color: #fff; }
+  .btn-sm { padding: 5px 10px; font-size: .75rem; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  #cal-status { font-size: .78rem; color: var(--amber); min-height: 1.1em; margin-top: 6px; }
+
+  /* GPS info */
+  .info-row { display: flex; justify-content: space-between; font-size: .78rem;
+              padding: 4px 0; border-bottom: 1px solid var(--border); }
+  .info-row:last-child { border: none; }
+  .info-key { color: var(--muted); }
+
+  /* Stance flash */
+  @keyframes stance-flash { 0%,100%{opacity:1} 50%{opacity:.3} }
+  .stance-active { animation: stance-flash .3s ease; }
+
+  /* GPS accuracy dot */
+  #gps-dot { width: 8px; height: 8px; border-radius: 50%;
+             display: inline-block; margin-right: 4px; background: var(--muted); }
+  #gps-dot.ok  { background: var(--green); }
+  #gps-dot.bad { background: var(--amber); }
+
+  /* Compass rose on map */
+  #compass-widget { position: absolute; bottom: 90px; left: 12px; z-index: 400;
+                    width: 54px; height: 54px; }
+  #compass-widget canvas { width: 100%; height: 100%; }
+
+  .leaflet-container { background: #1a1d27 !important; }
+</style>
+</head>
+<body>
+
+<!-- Top bar -->
+<div id="topbar">
+  <h1>🧭 PicoNav</h1>
+  <span id="ble-status">BLE: —</span>
+  <button id="btn-connect" class="btn btn-primary btn-sm">Połącz BLE</button>
+</div>
+
+<!-- Map -->
+<div id="map">
+  <div id="compass-widget"><canvas id="compass-canvas" width="54" height="54"></canvas></div>
+</div>
+
+<!-- Stats -->
+<div id="statsbar">
+  <div class="stat">
+    <div class="stat-val blue"  id="val-steps">—</div>
+    <div class="stat-lbl">Kroki</div>
+  </div>
+  <div class="stat">
+    <div class="stat-val blue"  id="val-dist">—</div>
+    <div class="stat-lbl">Dystans (m)</div>
+  </div>
+  <div class="stat">
+    <div class="stat-val amber" id="val-heading">—</div>
+    <div class="stat-lbl">Kierunek</div>
+  </div>
+  <div class="stat">
+    <div class="stat-val green" id="val-gps-err">—</div>
+    <div class="stat-lbl">Błąd GPS (m)</div>
+  </div>
+  <div class="stat">
+    <div class="stat-val" id="val-stance" style="font-size:.8rem">●</div>
+    <div class="stat-lbl">Faza</div>
+  </div>
+</div>
+
+<!-- Drawer toggle -->
+<button id="drawer-btn" title="Ustawienia / Kalibracja">⚙️</button>
+
+<!-- Drawer panel -->
+<div id="drawer">
+  <h2>Kalibracja długości kroku</h2>
+  <p style="font-size:.78rem;color:var(--muted);margin-bottom:12px">
+    Przejdź dokładnie <strong>N metrów</strong> (lub dowolny znany dystans),
+    a aplikacja wyliczy i wyśle nową długość kroku do Pico.
+  </p>
+  <div class="cal-row">
+    <label>Dystans kalibracyjny (m)</label>
+    <input type="number" id="cal-dist" value="100" min="10" max="1000" step="1">
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button class="btn btn-primary btn-sm" id="btn-cal-start" disabled>▶ Start</button>
+    <button class="btn btn-success btn-sm" id="btn-cal-end"   disabled>■ Koniec</button>
+    <button class="btn btn-danger  btn-sm" id="btn-cal-abort" disabled>✕ Anuluj</button>
+  </div>
+  <div id="cal-status"></div>
+  <div id="cal-result" style="margin-top:8px;font-size:.8rem;color:var(--green);min-height:1.2em"></div>
+
+  <hr style="border-color:var(--border);margin:14px 0">
+  <h2>GPS telefonu</h2>
+  <div id="gps-info">
+    <div class="info-row"><span class="info-key">Status</span><span id="gps-status-txt"><span id="gps-dot"></span>—</span></div>
+    <div class="info-row"><span class="info-key">Dokładność</span><span id="gps-acc-txt">—</span></div>
+    <div class="info-row"><span class="info-key">Lat / Lon</span><span id="gps-latlon-txt">—</span></div>
+  </div>
+  <button class="btn btn-primary btn-sm" id="btn-gps" style="margin-top:10px">Włącz GPS telefonu</button>
+
+  <hr style="border-color:var(--border);margin:14px 0">
+  <h2>Trajektoria</h2>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button class="btn btn-sm" id="btn-clear-pdr"  style="background:var(--border)">Wyczyść PDR</button>
+    <button class="btn btn-sm" id="btn-clear-gps"  style="background:var(--border)">Wyczyść GPS</button>
+    <button class="btn btn-sm" id="btn-center"     style="background:var(--border)">Centruj mapę</button>
+    <button class="btn btn-sm" id="btn-export"     style="background:var(--border)">Eksport GPX</button>
+  </div>
+
+  <hr style="border-color:var(--border);margin:14px 0">
+  <p style="font-size:.72rem;color:var(--muted)">
+    Web Bluetooth wymaga Chrome/Edge na Androidzie lub macOS.<br>
+    iOS Safari nie obsługuje Web Bluetooth API.
+  </p>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+'use strict';
+
+// ── BLE UUIDs ─────────────────────────────────────────────────────────────────
+const SVC_UUID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+const NAV_UUID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567891';
+const CAL_UUID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567892';
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let bleDevice = null, calChar = null;
+let gpsWatchId = null;
+let gpsPos = null;          // latest phone GPS position
+let pdrOriginGps = null;    // GPS coords when PDR x=y=0 was first seen
+let calState = null;        // { startSteps, startGps }
+
+let lastPacket = null;      // last parsed nav packet
+let pdrPath    = [];        // [{lat,lon}] for PDR polyline
+let gpsPath    = [];        // [{lat,lon}] for GPS polyline
+let gpsTrack   = [];        // raw {lat,lon,time} for GPX export
+
+// ── Map ───────────────────────────────────────────────────────────────────────
+const map = L.map('map', {
+  zoomControl: true, attributionControl: false,
+  center: [52.23, 21.01], zoom: 16
+});
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '© OSM'
+}).addTo(map);
+L.control.attribution({ position: 'bottomright', prefix: '© OSM contributors' }).addTo(map);
+
+const pdrPolyline = L.polyline([], { color: '#3b82f6', weight: 3 }).addTo(map);
+const gpsPolyline = L.polyline([], { color: '#22c55e', weight: 2, dashArray: '4 4' }).addTo(map);
+let pdrMarker = null, gpsMarker = null;
+
+function updatePolylines() {
+  pdrPolyline.setLatLngs(pdrPath);
+  gpsPolyline.setLatLngs(gpsPath);
+}
+
+// ── Compass rose ──────────────────────────────────────────────────────────────
+const compassCanvas = document.getElementById('compass-canvas');
+const ctx = compassCanvas.getContext('2d');
+function drawCompass(deg) {
+  const W = 54, H = 54, cx = 27, cy = 27, r = 24;
+  ctx.clearRect(0, 0, W, H);
+  // ring
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2*Math.PI);
+  ctx.strokeStyle = '#3b82f6'; ctx.lineWidth = 2; ctx.stroke();
+  // N label
+  ctx.fillStyle = '#94a3b8'; ctx.font = '9px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('N', cx, cy - r + 10);
+  // needle
+  const rad = deg * Math.PI / 180;
+  const nx = cx + r * 0.75 * Math.sin(rad);
+  const ny = cy - r * 0.75 * Math.cos(rad);
+  const lx = cx - r * 0.35 * Math.sin(rad);
+  const ly = cy + r * 0.35 * Math.cos(rad);
+  const px = cx + r * 0.22 * Math.cos(rad);
+  const py = cy + r * 0.22 * Math.sin(rad);
+  const qx = cx - r * 0.22 * Math.cos(rad);
+  const qy = cy - r * 0.22 * Math.sin(rad);
+  ctx.beginPath(); ctx.moveTo(nx, ny); ctx.lineTo(px, py); ctx.lineTo(lx, ly);
+  ctx.lineTo(qx, qy); ctx.closePath();
+  ctx.fillStyle = '#3b82f6'; ctx.fill();
+}
+drawCompass(0);
+
+// ── Helper: metres → lat/lon offset from origin ───────────────────────────────
+function metersToLatLon(originLat, originLon, northM, eastM) {
+  const lat = originLat + northM / 111320;
+  const lon = originLon + eastM  / (111320 * Math.cos(originLat * Math.PI / 180));
+  return [lat, lon];
+}
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat/2)**2 +
+            Math.cos(lat1*Math.PI/180) * Math.cos(lat2*Math.PI/180) * Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+
+// ── BLE packet parser ─────────────────────────────────────────────────────────
+// 17-byte packed struct (little-endian):
+//  0-3   float  x
+//  4-7   float  y
+//  8-11  float  distance
+//  12-13 int16  compass × 10
+//  14-15 int16  steps
+//  16    uint8  stance
+function parsePacket(buf) {
+  if (buf.byteLength < 17) return null;
+  const v = new DataView(buf);
+  return {
+    x:        v.getFloat32( 0, true),
+    y:        v.getFloat32( 4, true),
+    distance: v.getFloat32( 8, true),
+    compass:  v.getInt16  (12, true) / 10.0,
+    steps:    v.getInt16  (14, true),
+    stance:   v.getUint8  (16) !== 0
+  };
+}
+
+// ── Handle incoming nav notification ─────────────────────────────────────────
+function onNavPacket(event) {
+  const pkt = parsePacket(event.target.value.buffer);
+  if (!pkt) return;
+  lastPacket = pkt;
+
+  // Update stats bar
+  document.getElementById('val-steps'  ).textContent = pkt.steps;
+  document.getElementById('val-dist'   ).textContent = pkt.distance.toFixed(1);
+  document.getElementById('val-heading').textContent = bearing(pkt.compass);
+
+  const stanceEl = document.getElementById('val-stance');
+  stanceEl.style.color = pkt.stance ? 'var(--green)' : 'var(--muted)';
+  if (pkt.stance) {
+    stanceEl.classList.remove('stance-active');
+    void stanceEl.offsetWidth;
+    stanceEl.classList.add('stance-active');
+  }
+
+  drawCompass(pkt.compass);
+
+  // PDR path: set origin on first packet (or after NAV reset, steps == 0)
+  if (!pdrOriginGps && gpsPos) {
+    pdrOriginGps = { lat: gpsPos.lat, lon: gpsPos.lon };
+  }
+  if (pdrOriginGps) {
+    const ll = metersToLatLon(pdrOriginGps.lat, pdrOriginGps.lon, pkt.y, pkt.x);
+    // Only append if moved meaningfully to avoid duplicate points
+    if (pdrPath.length === 0 ||
+        Math.abs(ll[0]-pdrPath.at(-1)[0]) > 1e-7 ||
+        Math.abs(ll[1]-pdrPath.at(-1)[1]) > 1e-7) {
+      pdrPath.push(ll);
+    }
+
+    // Update PDR marker
+    if (!pdrMarker) {
+      pdrMarker = L.circleMarker(ll, {
+        radius: 7, color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 1
+      }).addTo(map).bindTooltip('PDR', { permanent: false });
+    } else {
+      pdrMarker.setLatLng(ll);
+    }
+
+    pdrPolyline.setLatLngs(pdrPath);
+
+    // GPS error computation
+    if (gpsPos) {
+      const gpsLl = [gpsPos.lat, gpsPos.lon];
+      const err = haversineM(ll[0], ll[1], gpsLl[0], gpsLl[1]);
+      document.getElementById('val-gps-err').textContent = err.toFixed(1);
+    }
+  }
+
+  // Auto-centre map on first packet if no GPS
+  if (pdrPath.length === 1) map.setView(pdrPath[0], 17);
+}
+
+function bearing(deg) {
+  const dirs = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+  const i = Math.round(((deg % 360) + 360) / 22.5) % 16;
+  return `${Math.round(deg)}° ${dirs[i]}`;
+}
+
+// ── BLE connect / disconnect ──────────────────────────────────────────────────
+const btnConnect  = document.getElementById('btn-connect');
+const bleStatusEl = document.getElementById('ble-status');
+
+btnConnect.addEventListener('click', async () => {
+  if (bleDevice) { disconnect(); return; }
+  if (!navigator.bluetooth) {
+    alert('Web Bluetooth nie jest dostępne.\nUżyj Chrome / Edge na Androidzie lub macOS.');
+    return;
+  }
+  try {
+    bleStatusEl.textContent = 'BLE: łączenie…';
+    btnConnect.disabled = true;
+
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SVC_UUID] }]
+    });
+    bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+    const server  = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(SVC_UUID);
+    const navChar = await service.getCharacteristic(NAV_UUID);
+    calChar       = await service.getCharacteristic(CAL_UUID);
+
+    await navChar.startNotifications();
+    navChar.addEventListener('characteristicvaluechanged', onNavPacket);
+
+    bleStatusEl.textContent = `BLE: ${bleDevice.name || 'PicoNav'}`;
+    bleStatusEl.classList.add('connected');
+    btnConnect.textContent = 'Rozłącz';
+    btnConnect.classList.add('disconnect');
+    btnConnect.disabled = false;
+
+    document.getElementById('btn-cal-start').disabled = false;
+  } catch (e) {
+    console.error(e);
+    bleStatusEl.textContent = 'BLE: błąd';
+    btnConnect.disabled = false;
+    bleDevice = null;
+  }
+});
+
+function disconnect() {
+  if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+}
+
+function onDisconnected() {
+  bleStatusEl.textContent = 'BLE: rozłączono';
+  bleStatusEl.classList.remove('connected');
+  btnConnect.textContent = 'Połącz BLE';
+  btnConnect.classList.remove('disconnect');
+  btnConnect.disabled = false;
+  bleDevice = null; calChar = null;
+  document.getElementById('btn-cal-start').disabled = true;
+  document.getElementById('btn-cal-end'  ).disabled = true;
+  document.getElementById('btn-cal-abort').disabled = true;
+}
+
+// ── Calibration ───────────────────────────────────────────────────────────────
+const calStatusEl = document.getElementById('cal-status');
+const calResultEl = document.getElementById('cal-result');
+
+document.getElementById('btn-cal-start').addEventListener('click', () => {
+  if (!lastPacket) { calStatusEl.textContent = 'Czekam na dane BLE…'; return; }
+  const refGps = gpsPos ? { lat: gpsPos.lat, lon: gpsPos.lon } : null;
+  calState = { startSteps: lastPacket.steps, startGps: refGps };
+  calStatusEl.textContent = `Idź ${document.getElementById('cal-dist').value} m, naciśnij Koniec.`;
+  calResultEl.textContent = '';
+  document.getElementById('btn-cal-start').disabled = true;
+  document.getElementById('btn-cal-end'  ).disabled = false;
+  document.getElementById('btn-cal-abort').disabled = false;
+});
+
+document.getElementById('btn-cal-end').addEventListener('click', async () => {
+  if (!calState || !lastPacket) return;
+
+  const steps = lastPacket.steps - calState.startSteps;
+  if (steps < 5) { calStatusEl.textContent = 'Za mało kroków (min. 5).'; return; }
+
+  let distM;
+  if (calState.startGps && gpsPos) {
+    distM = haversineM(calState.startGps.lat, calState.startGps.lon, gpsPos.lat, gpsPos.lon);
+    calStatusEl.textContent = `GPS: ${distM.toFixed(1)} m / ${steps} kroków`;
+  } else {
+    distM = parseFloat(document.getElementById('cal-dist').value);
+    calStatusEl.textContent = `Stały dystans: ${distM} m / ${steps} kroków`;
+  }
+
+  const newLen = distM / steps;
+  if (newLen < 0.3 || newLen > 1.5) {
+    calStatusEl.textContent = `Wynik ${newLen.toFixed(3)} m poza zakresem (0.3–1.5 m).`;
+  } else {
+    calResultEl.textContent = `✓ Długość kroku: ${newLen.toFixed(3)} m`;
+    if (calChar) {
+      const buf = new ArrayBuffer(4);
+      new DataView(buf).setFloat32(0, newLen, true);
+      await calChar.writeValueWithoutResponse(buf);
+      calStatusEl.textContent = 'Wysłano do Pico i zapisano w flash.';
+    } else {
+      calStatusEl.textContent = 'Nie połączono z BLE — wartość niewyslana.';
+    }
+  }
+
+  calState = null;
+  document.getElementById('btn-cal-start').disabled = false;
+  document.getElementById('btn-cal-end'  ).disabled = true;
+  document.getElementById('btn-cal-abort').disabled = true;
+});
+
+document.getElementById('btn-cal-abort').addEventListener('click', () => {
+  calState = null;
+  calStatusEl.textContent = 'Kalibracja anulowana.';
+  document.getElementById('btn-cal-start').disabled = false;
+  document.getElementById('btn-cal-end'  ).disabled = true;
+  document.getElementById('btn-cal-abort').disabled = true;
+});
+
+// ── GPS ───────────────────────────────────────────────────────────────────────
+document.getElementById('btn-gps').addEventListener('click', () => {
+  if (gpsWatchId !== null) {
+    navigator.geolocation.clearWatch(gpsWatchId);
+    gpsWatchId = null;
+    document.getElementById('btn-gps').textContent = 'Włącz GPS telefonu';
+    document.getElementById('gps-status-txt').innerHTML = '<span id="gps-dot"></span>—';
+    return;
+  }
+  if (!navigator.geolocation) { alert('Geolocation niedostępne.'); return; }
+  document.getElementById('btn-gps').textContent = 'Wyłącz GPS telefonu';
+  gpsWatchId = navigator.geolocation.watchPosition(onGpsUpdate, onGpsError,
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 });
+});
+
+function onGpsUpdate(pos) {
+  gpsPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+  const acc = pos.coords.accuracy;
+
+  document.getElementById('gps-dot').className = acc < 15 ? 'ok' : 'bad';
+  document.getElementById('gps-acc-txt').textContent  = `${acc.toFixed(0)} m`;
+  document.getElementById('gps-latlon-txt').textContent =
+    `${gpsPos.lat.toFixed(5)}, ${gpsPos.lon.toFixed(5)}`;
+  document.getElementById('gps-status-txt').innerHTML =
+    `<span id="gps-dot" class="${acc<15?'ok':'bad'}"></span>${acc<15?'OK':'Słaby sygnał'}`;
+
+  gpsPath.push([gpsPos.lat, gpsPos.lon]);
+  gpsTrack.push({ lat: gpsPos.lat, lon: gpsPos.lon, time: new Date() });
+  gpsPolyline.setLatLngs(gpsPath);
+
+  if (!gpsMarker) {
+    gpsMarker = L.circleMarker([gpsPos.lat, gpsPos.lon], {
+      radius: 6, color: '#22c55e', fillColor: '#22c55e', fillOpacity: .8
+    }).addTo(map).bindTooltip('GPS', { permanent: false });
+  } else {
+    gpsMarker.setLatLng([gpsPos.lat, gpsPos.lon]);
+  }
+
+  // Set PDR origin when GPS first becomes available (and BLE is connected)
+  if (!pdrOriginGps && lastPacket) {
+    pdrOriginGps = { lat: gpsPos.lat, lon: gpsPos.lon };
+  }
+
+  map.setView([gpsPos.lat, gpsPos.lon], Math.max(map.getZoom(), 17));
+}
+
+function onGpsError(e) {
+  document.getElementById('gps-acc-txt').textContent = `Błąd: ${e.message}`;
+}
+
+// ── Trajectory controls ───────────────────────────────────────────────────────
+document.getElementById('btn-clear-pdr').addEventListener('click', () => {
+  pdrPath = []; pdrOriginGps = null; pdrPolyline.setLatLngs([]);
+  if (pdrMarker) { pdrMarker.remove(); pdrMarker = null; }
+});
+document.getElementById('btn-clear-gps').addEventListener('click', () => {
+  gpsPath = []; gpsTrack = []; gpsPolyline.setLatLngs([]);
+  if (gpsMarker) { gpsMarker.remove(); gpsMarker = null; }
+});
+document.getElementById('btn-center').addEventListener('click', () => {
+  if (gpsMarker) map.setView(gpsMarker.getLatLng(), map.getZoom());
+  else if (pdrMarker) map.setView(pdrMarker.getLatLng(), map.getZoom());
+});
+
+// ── GPX export ────────────────────────────────────────────────────────────────
+document.getElementById('btn-export').addEventListener('click', () => {
+  if (!gpsTrack.length && !pdrPath.length) {
+    alert('Brak danych do eksportu.'); return;
+  }
+  let gpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="PicoNav">\n`;
+
+  if (gpsTrack.length) {
+    gpx += `  <trk><name>GPS</name><trkseg>\n`;
+    gpsTrack.forEach(p => {
+      gpx += `    <trkpt lat="${p.lat.toFixed(7)}" lon="${p.lon.toFixed(7)}">`;
+      gpx += `<time>${p.time.toISOString()}</time></trkpt>\n`;
+    });
+    gpx += `  </trkseg></trk>\n`;
+  }
+
+  if (pdrPath.length && pdrOriginGps) {
+    gpx += `  <trk><name>PDR (Pico)</name><trkseg>\n`;
+    pdrPath.forEach(([lat, lon]) => {
+      gpx += `    <trkpt lat="${lat.toFixed(7)}" lon="${lon.toFixed(7)}"/>\n`;
+    });
+    gpx += `  </trkseg></trk>\n`;
+  }
+
+  gpx += `</gpx>`;
+  const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `piconav-${new Date().toISOString().slice(0,10)}.gpx`;
+  a.click();
+});
+
+// ── Drawer toggle ─────────────────────────────────────────────────────────────
+document.getElementById('drawer-btn').addEventListener('click', () => {
+  document.getElementById('drawer').classList.toggle('open');
+});
+document.getElementById('map').addEventListener('click', () => {
+  document.getElementById('drawer').classList.remove('open');
+});
+</script>
+</body>
+</html>
