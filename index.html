@@ -303,7 +303,7 @@ function onNavPacket(event) {
   // Update stats bar
   document.getElementById('val-steps'  ).textContent = pkt.steps;
   document.getElementById('val-dist'   ).textContent = pkt.distance.toFixed(1);
-  document.getElementById('val-heading').textContent = bearing(pkt.compass);
+  document.getElementById('val-heading').textContent = bearing(-pkt.compass);
 
   const stanceEl = document.getElementById('val-stance');
   stanceEl.style.color = pkt.stance ? 'var(--green)' : 'var(--muted)';
