@@ -165,6 +165,26 @@
   <div id="cal-result" style="margin-top:8px;font-size:.8rem;color:var(--green);min-height:1.2em"></div>
 
   <hr style="border-color:var(--border);margin:14px 0">
+  <h2>Parametry filtra (β)</h2>
+  <p style="font-size:.78rem;color:var(--muted);margin-bottom:12px">
+    Wzmocnienia filtra Madgwicka: β<sub>static</sub> (urządzenie w spoczynku) i β<sub>dynamic</sub> (ruch).
+    Wartości działają do restartu Pico (nie są zapisywane we flash).
+  </p>
+  <div class="cal-row">
+    <label>β static (0.001–0.5)</label>
+    <input type="number" id="beta-static" value="0.05" min="0.001" max="0.5" step="0.001">
+  </div>
+  <div class="cal-row">
+    <label>β dynamic (0.001–0.5)</label>
+    <input type="number" id="beta-dynamic" value="0.02" min="0.001" max="0.5" step="0.001">
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button class="btn btn-primary btn-sm" id="btn-beta-set" disabled>Ustaw β</button>
+    <button class="btn btn-sm" id="btn-beta-read" style="background:var(--border)" disabled>Odczytaj z Pico</button>
+  </div>
+  <div id="beta-status" style="margin-top:8px;font-size:.8rem;color:var(--green);min-height:1.2em"></div>
+
+  <hr style="border-color:var(--border);margin:14px 0">
   <h2>GPS telefonu</h2>
   <div id="gps-info">
     <div class="info-row"><span class="info-key">Status</span><span id="gps-status-txt"><span id="gps-dot"></span>—</span></div>
@@ -197,9 +217,10 @@
 const SVC_UUID = 0xa1b2;
 const NAV_UUID = 0xa1b3;
 const CAL_UUID = 0xa1b4;
+const BETA_UUID = 0xa1b5;
 
 // ── State ─────────────────────────────────────────────────────────────────────
-let bleDevice = null, calChar = null;
+let bleDevice = null, calChar = null, betaChar = null;
 let gpsWatchId = null;
 let gpsPos = null;          // latest phone GPS position
 let pdrOriginGps = null;    // GPS coords when PDR x=y=0 was first seen
@@ -219,6 +240,23 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '© OSM'
 }).addTo(map);
 L.control.attribution({ position: 'bottomright', prefix: '© OSM contributors' }).addTo(map);
+
+// Small map overlay with the filter gains currently used by the Pico
+// (so that every screenshot of a trajectory shows which β it was recorded with).
+const betaControl = L.control({ position: 'bottomleft' });
+betaControl.onAdd = function () {
+  this._div = L.DomUtil.create('div');
+  this._div.style.cssText = 'background:rgba(15,17,23,.75);color:#e5e7eb;padding:3px 7px;' +
+                            'border-radius:4px;font-size:11px;display:none';
+  return this._div;
+};
+betaControl.update = function (bs, bd) {
+  if (!this._div) return;
+  if (bs == null) { this._div.style.display = 'none'; return; }
+  this._div.textContent = `β ${bs.toFixed(3)} / ${bd.toFixed(3)}`;
+  this._div.style.display = 'block';
+};
+betaControl.addTo(map);
 
 const pdrPolyline = L.polyline([], { color: '#3b82f6', weight: 3 }).addTo(map);
 const gpsPolyline = L.polyline([], { color: '#22c55e', weight: 2, dashArray: '4 4' }).addTo(map);
@@ -380,6 +418,8 @@ btnConnect.addEventListener('click', async () => {
     const service = await server.getPrimaryService(SVC_UUID);
     const navChar = await service.getCharacteristic(NAV_UUID);
     calChar       = await service.getCharacteristic(CAL_UUID);
+    try { betaChar = await service.getCharacteristic(BETA_UUID); }
+    catch (e) { betaChar = null; console.warn('Brak charakterystyki β (starsze firmware)'); }
 
     await navChar.startNotifications();
     navChar.addEventListener('characteristicvaluechanged', onNavPacket);
@@ -391,6 +431,9 @@ btnConnect.addEventListener('click', async () => {
     btnConnect.disabled = false;
 
     document.getElementById('btn-cal-start').disabled = false;
+    document.getElementById('btn-beta-set' ).disabled = !betaChar;
+    document.getElementById('btn-beta-read').disabled = !betaChar;
+    if (betaChar) readBeta();
   } catch (e) {
     console.error(e);
     bleStatusEl.textContent = 'BLE: błąd';
@@ -409,11 +452,57 @@ function onDisconnected() {
   btnConnect.textContent = 'Połącz BLE';
   btnConnect.classList.remove('disconnect');
   btnConnect.disabled = false;
-  bleDevice = null; calChar = null;
+  bleDevice = null; calChar = null; betaChar = null;
+  document.getElementById('btn-beta-set' ).disabled = true;
+  document.getElementById('btn-beta-read').disabled = true;
+  betaControl.update(null, null);
   document.getElementById('btn-cal-start').disabled = true;
   document.getElementById('btn-cal-end'  ).disabled = true;
   document.getElementById('btn-cal-abort').disabled = true;
 }
+
+// ── Filter gains (β) ──────────────────────────────────────────────────────────
+// Characteristic 0xA1B5: 8 bytes = float32 beta_static, float32 beta_dynamic (LE).
+const betaStatusEl = document.getElementById('beta-status');
+
+async function readBeta() {
+  if (!betaChar) return;
+  try {
+    const v = await betaChar.readValue();
+    const bs = v.getFloat32(0, true), bd = v.getFloat32(4, true);
+    document.getElementById('beta-static' ).value = bs.toFixed(3);
+    document.getElementById('beta-dynamic').value = bd.toFixed(3);
+    betaControl.update(bs, bd);
+    betaStatusEl.textContent = `Pico: β static = ${bs.toFixed(3)}, β dynamic = ${bd.toFixed(3)}`;
+  } catch (e) {
+    console.error(e);
+    betaStatusEl.textContent = 'Nie udało się odczytać β.';
+  }
+}
+
+document.getElementById('btn-beta-read').addEventListener('click', readBeta);
+
+document.getElementById('btn-beta-set').addEventListener('click', async () => {
+  if (!betaChar) return;
+  const bs = parseFloat(document.getElementById('beta-static' ).value);
+  const bd = parseFloat(document.getElementById('beta-dynamic').value);
+  const ok = v => Number.isFinite(v) && v >= 0.001 && v <= 0.5;
+  if (!ok(bs) || !ok(bd)) {
+    betaStatusEl.textContent = 'Wartości muszą mieścić się w zakresie 0.001–0.5.';
+    return;
+  }
+  const buf = new ArrayBuffer(8);
+  const dv = new DataView(buf);
+  dv.setFloat32(0, bs, true);
+  dv.setFloat32(4, bd, true);
+  try {
+    await betaChar.writeValueWithoutResponse(buf);
+    await readBeta();   // potwierdzenie: odczyt wartości faktycznie użytych w Pico
+  } catch (e) {
+    console.error(e);
+    betaStatusEl.textContent = 'Błąd zapisu β.';
+  }
+});
 
 // ── Calibration ───────────────────────────────────────────────────────────────
 const calStatusEl = document.getElementById('cal-status');
