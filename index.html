@@ -297,8 +297,8 @@ drawCompass(0);
 
 // ── Helper: metres → lat/lon offset from origin ───────────────────────────────
 function metersToLatLon(originLat, originLon, northM, eastM) {
-  const lat = originLat + northM / 111320;
-  const lon = originLon + eastM  / (111320 * Math.cos(originLat * Math.PI / 180));
+  const lat = originLat + northM / 111200;
+  const lon = originLon + eastM  / (111200 * Math.cos(originLat * Math.PI / 180));
   return [lat, lon];
 }
 
